@@ -141,9 +141,13 @@ An independent learn/check development run scored 33%, 87% and 99% over the same
 
 The optimizer left average and ratio to the analyst's default interpretation. The explicit year order and signs in the learned formulas are consistent with the inferred conventions. The CAGR rule incorrectly uses “percentage points” as a synonym for percent, while its formula gives the intended numeric percent. The directional magnitude rule assumes the question's stated direction agrees with the table. If it disagrees, the subtraction and the instruction to return a positive magnitude can conflict. The growth rule also leaves zero or negative bases unspecified. The retained rules contain no rounding directive, and the calculator path uses full precision. [Retained instructions](best_instructions.txt)
 
-### Remaining test errors
+### Error analysis
 
-All 100 public test questions were marked correct under the official tolerance, so this run produced no test error to analyze. The 98% check score still shows two errors, and performance on the private desk remains unknown. [Per-question test results](results.csv)
+All 100 questions in the original public test were answered correctly under the official tolerance, so there is no test-set error to analyze. [Per-question test results](results.csv)
+
+A separate supplemental check-set evaluation used the saved instructions and the final analyst without running the optimizer. It scored **100/100 (100%)** in 100 model calls and 5.32 seconds, so it yielded no substitute error case. The original round 2 score remains **98/100**, with one error in “by how much” and one in share. That run recorded counts by question type, so the original failed question IDs and predictions cannot be recovered from its artifacts. The supplemental predictions were saved for inspection and were not used to update the instructions. [Supplemental check predictions](supplemental_check_results.csv) · [Original round history](history.csv)
+
+The change from 98/100 to 100/100 on the same check set shows that errors were not reproducible across these runs. The records cannot identify whether either original error came from a row or year lookup, an interpretation of the desk rule, or another cause. A future run could retain the selected operands and formula alongside each prediction. This would help identify when to verify table cells before applying a desk-specific rule. The same verification could be used on an unseen desk while leaving its conventions to be learned from its own examples.
 
 ### Reflection — Best Practices for Human-AI Collaboration
 
