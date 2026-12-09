@@ -31,6 +31,7 @@ import argparse
 import ast
 import csv
 import json
+import math
 import operator
 import os
 import random
@@ -53,52 +54,205 @@ INITIAL_INSTRUCTIONS = (
     "about a company's annual report. Use the table and the text."
 )
 
-# The reply format is added after the instructions on every call.
 ANSWER_FORMAT = """
-Reply with JSON only: {"answer": <a number>}
-Give amounts in the units of the table (no $ or commas) and percentages as a
-number (12.5 means 12.5%). Do not round to fewer than 4 decimals."""
+Return one JSON object with a "formula" string containing the numeric expression.
+For a direct lookup use a numeric literal. Use original table values and verify
+that each operand comes from the requested row and year. Check signs, units and
+column alignment, including headers split over multiple lines. Use only numeric
+literals, parentheses, +, -, *, /, ** and abs(). Use no commas. Preserve full
+precision throughout. If you cannot express the calculation, return a JSON
+object with a single numeric "answer" field instead.
+"""
+
+
+def _completion(llm: Any, system: str, user: str, *, optimize: bool = False) -> str:
+    """Use the provided model with bounded generation and request time."""
+    try:
+        reply = llm.invoke(
+            [("system", system), ("user", user)],
+            timeout=18,
+            max_tokens=4000 if optimize else 192,
+            extra_body={"thinking": {"type": "enabled" if optimize else "disabled"}},
+            **({"reasoning_effort": "low"} if optimize else {}),
+        )
+    except Exception:
+        return ""
+    return str(getattr(reply, "content", reply) or "")
+
+
+def _decode_answer(reply: str) -> float | None:
+    data = parse_json(reply)
+    if "formula" in data:
+        formula = data["formula"]
+        # Bound AST size and arithmetic cost before calling the official calculator.
+        if not isinstance(formula, str) or len(formula) > 240:
+            return None
+        if not re.fullmatch(r"[0-9eEabs+*/().\s-]+", formula):
+            return None
+        if formula.count("**") > 1:
+            return None
+        value = calc(formula)
+    else:
+        try:
+            value = to_float(data.get("answer", reply.strip()))
+        except (ValueError, OverflowError):
+            return None
+    return value if value is not None and math.isfinite(value) else None
 
 
 def answer(llm: Any, instructions: str, item: dict) -> float | None:
-    """Answer ONE question with the given instructions; return a number.
+    """Ask for a formula and retry once when the reply cannot be evaluated."""
+    question = item["report"] + "\n\nQUESTION: " + item["question"]
+    prompt = instructions + "\n" + ANSWER_FORMAT
+    value = _decode_answer(_completion(llm, prompt, question))
+    if value is not None:
+        return value
+    return _decode_answer(_completion(
+        llm, prompt, question + "\nReturn a valid JSON formula using the operands "
+        "from this report, or provide a finite numeric answer if necessary."
+    ))
 
-    ``item`` has "id", "report" (the table and the text) and "question".
-    This simple version makes one call. You may change it, e.g. ask for a
-    formula and compute it with calc(formula), the provided calculator.
-    """
-    reply = ask(llm, instructions + "\n" + ANSWER_FORMAT,
-                item["report"] + "\n\nQUESTION: " + item["question"])
-    return to_float(parse_json(reply).get("answer"))
+
+_QUESTION_TYPES = (
+    ("by how much", r"^by how much\b"),
+    ("share", r"\bas a share of\b"),
+    ("growth", r"\bthe growth\b"),
+    ("change", r"\bthe change\b"),
+    ("average", r"\bthe average\b"),
+    ("ratio", r"\bthe ratio\b"),
+)
+
+_OPTIMIZER = """
+Infer the equity desk's calculation convention for one question type from
+labeled reports. Work out the operands from the tables and compare competing
+formulas numerically with the desk answers across reports. Check the order of
+years, sign, scaling, normalization, year intervals and zero or negative bases
+when the evidence distinguishes them. A wrong analyst answer can also be a
+cell lookup error. Do not infer a house rule to explain an isolated lookup error.
+Use the correct analyst examples as controls. Preserve supported parts of the
+current rule. Prefer the simplest convention supported across reports.
+Return one JSON object {"rule": "..."} containing a short analyst-facing rule
+with exact symbolic operations, operand definitions and output units. Use no
+training identifiers, report-specific numbers or rounding requirements.
+If the evidence does not justify a revision, return {"rule": ""}.
+"""
+
+
+def question_type(question: str) -> str:
+    for kind, pattern in _QUESTION_TYPES:
+        if re.search(pattern, question.lower()):
+            return kind
+    return "other"
+
+
+def _by_type(rows: list[dict]) -> dict[str, list[dict]]:
+    groups: dict[str, list[dict]] = {}
+    for row in rows:
+        groups.setdefault(question_type(row["question"]), []).append(row)
+    return groups
+
+
+def _unique_reports(rows: list[dict], limit: int, rng: random.Random) -> list[dict]:
+    sampled = []
+    reports = set()
+    for row in rng.sample(rows, len(rows)):
+        if row["report"] in reports:
+            continue
+        sampled.append(row)
+        reports.add(row["report"])
+        if len(sampled) == limit:
+            break
+    return sampled
+
+
+def _propose_rule(llm_creative: Any, kind: str, rows: list[dict], old_rule: str,
+                  round_number: int) -> str:
+    rng = random.Random(f"{round_number}/{kind}")
+    errors = [row for row in rows if not row["correct"] and row["model_answer"] is not None]
+    if not errors:
+        return old_rule
+    evidence = _unique_reports(errors, 4, rng)
+    control = [row for row in rows if row["correct"]]
+    evidence += _unique_reports(control, 2, rng)
+    prompt = (f"QUESTION TYPE: {kind}\nCURRENT RULE: {old_rule or '(none)'}\n\n"
+              + "\n\n".join(mistake_text(row) for row in evidence))
+    rule = parse_json(_completion(llm_creative, _OPTIMIZER, prompt, optimize=True)).get("rule")
+    if isinstance(rule, str) and 0 < len(rule.strip()) <= 1200:
+        return rule.strip()
+    return old_rule
+
+
+def _error_counts(rows: list[dict]) -> str:
+    return json.dumps({kind: sum(not row["correct"] for row in group)
+                       for kind, group in sorted(_by_type(rows).items())})
 
 
 def improve(llm: Any, llm_creative: Any, learn: list[dict], check: list[dict],
             max_rounds: int = MAX_ROUNDS) -> tuple[str, list[dict]]:
-    """Your self-improving loop. Return (best instructions, history).
-
-    ``learn`` and ``check`` are lists of answered questions: each item has
-    "id", "report", "question" and "answer" (the desk's correct number).
-
-    Useful helpers (provided below):
-        score(llm, instructions, items)  -> (accuracy %, rows), one row per
-            question: "id", "question", "report", "model_answer",
-            "correct_answer", "correct" (1 or 0)
-        mistake_text(row)  -> one wrong row as text for the optimizer
-        ask(llm, system, user)  -> the model's reply as text
-
-    Suggested steps (Tutorial 11, Part 3):
-        1. score INITIAL_INSTRUCTIONS on learn and on check
-        2. show some mistakes to llm_creative (your optimizer prompt) and
-           ask for better instructions
-        3. score the new instructions on check; keep them only if better
-        4. repeat up to max_rounds times
-
-    history: one dictionary per round, e.g.
-        {"round": 1, "check_score": 71.0, "kept": True, "instructions": "..."}
-    """
+    """Induce rules from learn and keep rewrites only after check improvement."""
     ### YOUR CODE HERE
+    best = INITIAL_INSTRUCTIONS
     history: list[dict] = []
-    return INITIAL_INSTRUCTIONS, history
+    rules: dict[str, str] = {}
+    start = time.monotonic()
+    round_cost = 2 * (len(learn) + len(check)) + len(_QUESTION_TYPES) + 1
+    budget = min(MAX_CALLS, getattr(llm, "limit", MAX_CALLS))
+    used = 2 * len(check)
+    if not learn or not check or max_rounds < 1 or used + round_cost > budget:
+        return best, history
+
+    best_score, rows = score(llm, best, check)
+    history.append({"round": 0, "check_score": best_score, "best_check_score": best_score,
+                    "check_errors": _error_counts(rows), "kept": True,
+                    "calls": llm.calls(), "seconds": round(time.monotonic() - start, 2),
+                    "instructions": best})
+    print(f"Initial check: {best_score:.1f}%", flush=True)
+    learn_rows = None
+    stalled = 0
+
+    for round_number in range(1, min(max_rounds, MAX_ROUNDS) + 1):
+        used = llm.calls()
+        if best_score >= 98 or stalled >= 2 or used + round_cost > budget:
+            break
+        if time.monotonic() - start > 15 * 60:
+            break
+        if learn_rows is None:
+            learn_score, learn_rows = score(llm, best, learn)
+        groups = _by_type(learn_rows)
+        with ThreadPoolExecutor(min(WORKERS, len(groups))) as pool:
+            proposals = dict(zip(groups, pool.map(
+                lambda kind: _propose_rule(
+                    llm_creative, kind, groups[kind], rules.get(kind, ""), round_number),
+                groups,
+            )))
+
+        updated = {kind: rule for kind, rule in proposals.items() if rule}
+        candidate_score = None
+        check_errors = ""
+        candidate = best
+        if updated != rules:
+            lines = [f"- {kind}: {rule}" for kind, rule in sorted(updated.items())]
+            candidate = INITIAL_INSTRUCTIONS + "\n\nDesk conventions:\n" + "\n".join(lines)
+            candidate_score, candidate_rows = score(llm, candidate, check)
+            check_errors = _error_counts(candidate_rows)
+
+        kept = candidate_score is not None and candidate_score > best_score
+        history.append({"round": round_number, "check_score": candidate_score,
+                        "best_check_score": candidate_score if kept else best_score,
+                        "check_errors": check_errors, "learn_score": learn_score,
+                        "learn_errors": _error_counts(learn_rows), "kept": kept,
+                        "calls": llm.calls(), "seconds": round(time.monotonic() - start, 2),
+                        "instructions": candidate})
+        print(f"Round {round_number}: learn {learn_score:.1f}%, "
+              f"candidate check {candidate_score}, kept {kept}", flush=True)
+        if kept:
+            best, best_score, rules = candidate, candidate_score, updated
+            learn_rows = None
+            stalled = 0
+        else:
+            stalled += 1
+
+    return best, history
 
 
 # Everything below is provided. No edits are needed.

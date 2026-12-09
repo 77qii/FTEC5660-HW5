@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 365" role="img" aria-labelledby="title desc">
+  <title id="title">Self-improving analyst workflow</title>
+  <desc id="desc">Score initial instructions, classify and sample learn errors, infer rules by type, and evaluate on check. Keep strict improvements. At termination the runner scores only the retained instructions on test.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10Z" fill="#385775"/>
+    </marker>
+  </defs>
+  <rect width="1000" height="365" fill="#fff"/>
+  <g fill="#eef4fa" stroke="#7894b0" stroke-width="1.5">
+    <rect x="28" y="34" width="260" height="72" rx="9"/>
+    <rect x="370" y="34" width="260" height="72" rx="9"/>
+    <rect x="712" y="34" width="260" height="72" rx="9"/>
+    <rect x="712" y="165" width="260" height="72" rx="9"/>
+    <rect x="370" y="165" width="260" height="72" rx="9"/>
+    <rect x="370" y="286" width="260" height="58" rx="9" fill="#e7f5ee" stroke="#509572"/>
+  </g>
+  <g fill="#152d43" text-anchor="middle" font-family="system-ui, sans-serif" font-size="17">
+    <text x="158" y="63" font-weight="700">Initial instructions</text>
+    <text x="158" y="88">Score on check</text>
+    <text x="500" y="63" font-weight="700">Score incumbent on learn</text>
+    <text x="500" y="88">Classify errors and sample reports</text>
+    <text x="842" y="63" font-weight="700">Infer rules by question type</text>
+    <text x="842" y="88">Compare formulas with labels</text>
+    <text x="842" y="194" font-weight="700">Score candidate on check</text>
+    <text x="842" y="219">Calculate formulas with calc()</text>
+    <text x="500" y="194" font-weight="700">Select incumbent</text>
+    <text x="500" y="219">Keep only a strict improvement</text>
+    <text x="500" y="321" font-weight="700">Score incumbent on test</text>
+    <text x="434" y="266" font-size="14">Stop</text>
+    <text x="449" y="140" font-size="14">Continue</text>
+  </g>
+  <g stroke="#385775" stroke-width="2" fill="none" marker-end="url(#arrow)">
+    <path d="M288 70H370"/>
+    <path d="M630 70H712"/>
+    <path d="M842 106V165"/>
+    <path d="M712 201H630"/>
+    <path d="M500 165V106"/>
+    <path d="M500 237V286"/>
+  </g>
+</svg>
